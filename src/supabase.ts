@@ -1,15 +1,19 @@
-import 'expo-sqlite/localStorage/install';
 import { createClient } from '@supabase/supabase-js';
 import { AppState } from 'react-native';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const anonKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
+const webStorage = typeof globalThis.localStorage !== 'undefined'
+  ? globalThis.localStorage
+  : undefined;
 
 export const isSupabaseConfigured = Boolean(url && anonKey);
 export const supabase = isSupabaseConfigured
   ? createClient(url!, anonKey!, {
       realtime: { params: { eventsPerSecond: 10 } },
-      auth: { storage: localStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
+      auth: webStorage
+        ? { storage: webStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false }
+        : { autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
     })
   : null;
 

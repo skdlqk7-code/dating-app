@@ -5,7 +5,7 @@ import {
   View,
 } from 'react-native';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
-import AsyncStorage from 'expo-sqlite/kv-store';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Profile } from './src/types';
 import { useDatingApp } from './src/useDatingApp';
 
