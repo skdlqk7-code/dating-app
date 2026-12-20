@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, KeyboardAvoidingView, PanResponder, Platform,
+  ActivityIndicator, Image, KeyboardAvoidingView, PanResponder, Platform,
   ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity,
   View,
 } from 'react-native';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { showMessage } from './src/feedback';
 import type { Profile } from './src/types';
 import { useDatingApp } from './src/useDatingApp';
 
@@ -37,7 +38,7 @@ function App() {
     AsyncStorage.getItem('heartlink-theme').then((theme) => {
       if (active) setIsDark(theme === 'dark');
     }).catch((error: unknown) => {
-      Alert.alert('테마 설정을 불러오지 못했어', error instanceof Error ? error.message : String(error));
+      showMessage('테마 설정을 불러오지 못했어', error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
   }, []);
@@ -68,7 +69,7 @@ function App() {
       await AsyncStorage.setItem('heartlink-theme', next ? 'dark' : 'light');
       setIsDark(next);
     } catch (error) {
-      Alert.alert('테마 설정을 저장하지 못했어', error instanceof Error ? error.message : String(error));
+      showMessage('테마 설정을 저장하지 못했어', error instanceof Error ? error.message : String(error));
     }
   };
 
