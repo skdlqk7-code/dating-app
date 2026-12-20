@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as ImagePicker from 'expo-image-picker';
+import { Platform } from 'react-native';
 import { showMessage } from './feedback';
 import { decode } from 'base64-arraybuffer';
 import type { ChatMessage, Profile } from './types';
@@ -13,6 +14,7 @@ const demoProfiles: Profile[] = [
 
 const myId = 'demo-me';
 const initialMe: Profile = { id:myId, name:'', age:0, city:'', job:'', bio:'', photos:[], interests:[], rating:0 };
+const getEmailRedirectTo = () => Platform.OS === 'web' ? window.location.origin : undefined;
 
 export function useDatingApp() {
   const [profiles, setProfiles] = useState<Profile[]>(isSupabaseConfigured ? [] : demoProfiles);
@@ -212,14 +214,34 @@ export function useDatingApp() {
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) { showMessage('Supabase 설정 필요', '먼저 .env.local에 Supabase 주소와 공개 키를 넣어줘.'); return; }
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) showMessage('로그인 실패', error.message); else showMessage('로그인했어', '다시 만나서 반가워!');
+    if (error?.message.toLowerCase().includes('email not confirmed')) {
+      showMessage('이메일 확인이 필요해', '받은 인증 메일의 링크를 눌러 확인해줘. 메일을 못 찾으면 아래에서 인증 메일을 다시 보낼 수 있어.');
+    } else if (error) showMessage('로그인 실패', error.message);
+    else showMessage('로그인했어', '다시 만나서 반가워!');
   }, []);
   const signUp = useCallback(async (email: string, password: string) => {
     if (!supabase) { showMessage('Supabase 설정 필요', '먼저 .env.local에 Supabase 주소와 공개 키를 넣어줘.'); return; }
-    const { data, error } = await supabase.auth.signUp({ email, password });
+    const emailRedirectTo = getEmailRedirectTo();
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: emailRedirectTo ? { emailRedirectTo } : undefined,
+    });
     if (error) showMessage('가입 실패', error.message);
     else if (data.session) showMessage('가입 완료', '바로 로그인됐어. 프로필을 작성해줘!');
-    else showMessage('가입 완료', '계정이 만들어졌어. 로그인해서 계속해줘.');
+    else showMessage('인증 메일을 보냈어', '이메일의 확인 링크를 눌러줘. 돌아오면 로그인 상태로 이어질 거야.');
+  }, []);
+  const resendConfirmation = useCallback(async (email: string) => {
+    if (!supabase) { showMessage('Supabase 설정 필요', '먼저 Supabase 연결을 확인해줘.'); return; }
+    if (!email) { showMessage('이메일을 입력해줘', '인증 메일을 받을 이메일 주소를 입력해줘.'); return; }
+    const emailRedirectTo = getEmailRedirectTo();
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email,
+      options: emailRedirectTo ? { emailRedirectTo } : undefined,
+    });
+    if (error) showMessage('인증 메일을 보내지 못했어', error.message);
+    else showMessage('인증 메일을 다시 보냈어', '새 메일의 확인 링크를 눌러줘.');
   }, []);
   const signOut = useCallback(async () => { await supabase?.auth.signOut(); }, []);
 
@@ -243,5 +265,5 @@ export function useDatingApp() {
     }
     setProfiles(demoProfiles);
   }, [authUserId]);
-  return { profiles, profilesLoading, isDemoMode:!isSupabaseConfigured, isSignedIn:Boolean(authUserId), matches, messages, myProfile, userEmail, swipe, sendMessage, loadConversation, pickPhoto, removePhoto, saveMyProfile, resetDiscover, signIn, signUp, signOut, submitRating };
+  return { profiles, profilesLoading, isDemoMode:!isSupabaseConfigured, isSignedIn:Boolean(authUserId), matches, messages, myProfile, userEmail, swipe, sendMessage, loadConversation, pickPhoto, removePhoto, saveMyProfile, resetDiscover, signIn, signUp, resendConfirmation, signOut, submitRating };
 }
