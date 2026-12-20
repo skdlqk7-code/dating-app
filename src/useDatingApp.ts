@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as ImagePicker from 'expo-image-picker';
 import { Alert } from 'react-native';
+import { decode } from 'base64-arraybuffer';
 import type { ChatMessage, Profile } from './types';
 import { isSupabaseConfigured, supabase } from './supabase';
 
@@ -11,44 +12,109 @@ const demoProfiles: Profile[] = [
 ];
 
 const myId = 'demo-me';
-const initialMe: Profile = { id:myId, name:'나', age:28, city:'서울', job:'직업을 입력해줘', bio:'자기소개를 작성해줘', photos:['https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=500&q=80'], interests:['산책'], rating:5 };
+const initialMe: Profile = { id:myId, name:'', age:0, city:'', job:'', bio:'', photos:[], interests:[], rating:0 };
 
 export function useDatingApp() {
-  const [profiles, setProfiles] = useState<Profile[]>(demoProfiles);
+  const [profiles, setProfiles] = useState<Profile[]>(isSupabaseConfigured ? [] : demoProfiles);
+  const [profilesLoading, setProfilesLoading] = useState(isSupabaseConfigured);
   const [matches, setMatches] = useState<Profile[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [myProfile, setMyProfile] = useState<Profile>(initialMe);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authInitialized, setAuthInitialized] = useState(!isSupabaseConfigured);
+  const [profileRefreshKey, setProfileRefreshKey] = useState(0);
+  const pendingPhotoData = useRef(new Map<string, string>());
 
   useEffect(() => {
     if (!supabase) return;
+    const client = supabase;
     let active = true;
-    supabase.from('profiles').select('id, display_name, age, city, job, bio, photos, interests, rating').then(({ data }) => {
-      if (!active || !data?.length) return;
-      setProfiles(data.map((row: any) => ({ id:row.id, name:row.display_name, age:row.age, city:row.city, job:row.job, bio:row.bio, photos:row.photos ?? [], interests:row.interests ?? [], rating:Number(row.rating ?? 0) })));
+    client.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        setAuthInitialized(true);
+        setProfilesLoading(false);
+        Alert.alert('로그인 상태 확인 실패', error.message);
+        return;
+      }
+      setUserEmail(data.session?.user.email ?? null);
+      setAuthUserId(data.session?.user.id ?? null);
+      setProfilesLoading(Boolean(data.session?.user));
+      if (!data.session?.user) setProfiles([]);
+      setAuthInitialized(true);
+    });
+    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+      setAuthInitialized(true);
+      setUserEmail(session?.user.email ?? null);
+      setAuthUserId(session?.user.id ?? null);
+      setProfilesLoading(Boolean(session?.user));
+      if (!session?.user) { setProfiles([]); setMatches([]); setMyProfile(initialMe); return; }
+      const userId = session.user.id;
+      void (async () => {
+        const { data: own } = await client.from('profiles').select('id,display_name,age,city,job,bio,photos,interests,rating').eq('id', userId).maybeSingle();
+        if (own) setMyProfile({ id:own.id, name:own.display_name, age:own.age, city:own.city, job:own.job, bio:own.bio, photos:own.photos ?? [], interests:own.interests ?? [], rating:Number(own.rating ?? 0) });
+        const { data: rows } = await client.from('matches').select('user_a,user_b').or(`user_a.eq.${userId},user_b.eq.${userId}`);
+        const ids = (rows ?? []).map((row: any) => row.user_a === userId ? row.user_b : row.user_a);
+        if (!ids.length) { setMatches([]); return; }
+        const { data: people } = await client.from('profiles').select('id,display_name,age,city,job,bio,photos,interests,rating').in('id', ids);
+        setMatches((people ?? []).map((row: any) => ({ id:row.id, name:row.display_name, age:row.age, city:row.city, job:row.job, bio:row.bio, photos:row.photos ?? [], interests:row.interests ?? [], rating:Number(row.rating ?? 0) })));
+      })();
+    });
+    return () => { active = false; listener.subscription.unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !authInitialized || !authUserId) return;
+    const client = supabase;
+    let active = true;
+    void (async () => {
+      const { data, error } = await client.from('profiles').select('id, display_name, age, city, job, bio, photos, interests, rating');
+      if (!active) return;
+      if (error) {
+        setProfiles([]);
+        setProfilesLoading(false);
+        Alert.alert('프로필을 불러오지 못했어', error.message);
+        return;
+      }
+      const mapped = (data ?? []).map((row: any) => ({ id:row.id, name:row.display_name, age:row.age, city:row.city, job:row.job, bio:row.bio, photos:row.photos ?? [], interests:row.interests ?? [], rating:Number(row.rating ?? 0) }));
+      setProfiles(mapped.filter((profile: Profile) => profile.id !== authUserId));
+      setProfilesLoading(false);
+    })().catch((error: unknown) => {
+      if (!active) return;
+      setProfiles([]);
+      setProfilesLoading(false);
+      Alert.alert('프로필을 불러오지 못했어', error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, []);
+  }, [authInitialized, authUserId, profileRefreshKey]);
 
   const swipe = useCallback(async (profile: Profile | null, like: boolean) => {
     if (!profile) return;
-    setProfiles((list) => list.filter((p) => p.id !== profile.id));
     if (isSupabaseConfigured && supabase) {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        await supabase.from('swipes').upsert({ swiper_id:user.id, target_id:profile.id, liked:like }, { onConflict:'swiper_id,target_id' });
-        if (like) {
-          const { data: mutual } = await supabase.from('swipes').select('id').eq('swiper_id', profile.id).eq('target_id', user.id).eq('liked', true).maybeSingle();
-          if (mutual) {
-            await supabase.from('matches').upsert({ user_a:user.id, user_b:profile.id }, { onConflict:'user_a,user_b' });
-            setMatches((list) => list.some((p) => p.id === profile.id) ? list : [...list, profile]);
-            Alert.alert('서로의 마음이 통했어!', `${profile.name}님과 매치됐어. 지금 인사해볼까?`);
-          }
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError) { Alert.alert('로그인 상태 확인 실패', userError.message); return; }
+      if (!user) { Alert.alert('로그인해줘', '사람을 선택하려면 먼저 프로필 탭에서 로그인하거나 가입해줘.'); return; }
+      setProfiles((list) => list.filter((p) => p.id !== profile.id));
+      const { error } = await supabase.from('swipes').upsert({ swiper_id:user.id, target_id:profile.id, liked:like }, { onConflict:'swiper_id,target_id' });
+      if (error) { Alert.alert('선택을 저장하지 못했어', error.message); setProfiles((list) => [profile, ...list]); return; }
+      if (like) {
+        const { data: matched, error: matchError } = await supabase.rpc('create_match_if_mutual', { other_user:profile.id });
+        if (matchError) {
+          Alert.alert('매치를 확인하지 못했어', matchError.message);
+          setProfiles((list) => [profile, ...list]);
+          return;
+        }
+        if (matched) {
+          setMatches((list) => list.some((p) => p.id === profile.id) ? list : [...list, profile]);
+          Alert.alert('서로의 마음이 통했어!', `${profile.name}님과 매치됐어. 지금 인사해볼까?`);
         }
       }
     } else if (like && profile.id === 'demo-1') {
+      setProfiles((list) => list.filter((p) => p.id !== profile.id));
       setMatches((list) => [...list, profile]);
       Alert.alert('서로의 마음이 통했어!', `${profile.name}님과 매치됐어. 채팅에서 인사해봐 💌`);
-    }
+    } else setProfiles((list) => list.filter((p) => p.id !== profile.id));
   }, []);
 
   const sendMessage = useCallback(async (profile: Profile, body: string) => {
@@ -61,11 +127,23 @@ export function useDatingApp() {
     }
   }, []);
 
+  const loadConversation = useCallback(async (profile: Profile) => {
+    if (!supabase) return;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data: match } = await supabase.from('matches').select('id').or(`and(user_a.eq.${user.id},user_b.eq.${profile.id}),and(user_a.eq.${profile.id},user_b.eq.${user.id})`).maybeSingle();
+    if (!match) return;
+    const { data } = await supabase.from('messages').select('id,sender_id,body,created_at').eq('match_id', match.id).order('created_at');
+    setMessages((data ?? []).map((row: any) => ({ id:row.id, profileId:profile.id, body:row.body, mine:row.sender_id === user.id, createdAt:row.created_at })));
+  }, []);
+
   useEffect(() => {
     if (!supabase) return;
     const channel = supabase.channel('dating-messages').on('postgres_changes', { event:'INSERT', schema:'public', table:'messages' }, (payload) => {
       const row = payload.new as any;
-      setMessages((list) => [...list, { id:row.id, profileId:row.match_id, body:row.body, mine:false, createdAt:row.created_at }]);
+      void supabase?.auth.getUser().then(({ data: { user } }) => {
+        if (row.sender_id !== user?.id) setMessages((list) => [...list, { id:row.id, profileId:row.sender_id, body:row.body, mine:false, createdAt:row.created_at }]);
+      });
     }).subscribe();
     return () => { void supabase?.removeChannel(channel); };
   }, []);
@@ -73,23 +151,97 @@ export function useDatingApp() {
   const pickPhoto = useCallback(async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) { Alert.alert('사진 접근 권한', '프로필 사진을 추가하려면 사진 보관함 접근을 허용해줘.'); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes:['images'], allowsEditing:true, quality:0.8 });
-    if (!result.canceled && result.assets[0]) setMyProfile((p) => ({ ...p, photos:[...p.photos, result.assets[0].uri] }));
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes:['images'],
+      allowsMultipleSelection:true,
+      quality:0.8,
+      base64:true,
+    });
+    if (!result.canceled && result.assets.length) {
+      const selectedAssets = result.assets.map((asset) => asset.base64 ? { uri:asset.uri, base64:asset.base64 } : null);
+      if (selectedAssets.some((asset) => asset === null)) {
+        Alert.alert('사진을 읽지 못했어', '다른 사진을 선택해 다시 시도해줘.');
+        return;
+      }
+      const assetsWithBase64 = selectedAssets.filter((asset): asset is { uri:string; base64:string } => asset !== null);
+      const newAssets = assetsWithBase64.filter((asset) => !myProfile.photos.includes(asset.uri));
+      for (const asset of newAssets) pendingPhotoData.current.set(asset.uri, asset.base64);
+      setMyProfile((p) => ({ ...p, photos:[...p.photos, ...newAssets.map((asset) => asset.uri)] }));
+    }
+  }, [myProfile.photos]);
+
+  const removePhoto = useCallback((photo: string) => {
+    pendingPhotoData.current.delete(photo);
+    setMyProfile((p) => ({ ...p, photos:p.photos.filter((item) => item !== photo) }));
   }, []);
 
   const saveMyProfile = useCallback(async (updates: Partial<Profile>) => {
     const next = { ...myProfile, ...updates };
-    if (next.photos.length < 2 || !next.job.trim() || !next.bio.trim()) {
-      Alert.alert('프로필을 더 채워줘', '사진 2장 이상, 직업, 자기소개가 있어야 저장할 수 있어.'); return;
+    if (next.photos.length < 2 || !next.job.trim() || !next.bio.trim() || !next.name.trim() || !Number.isInteger(next.age) || next.age < 19 || !next.city.trim()) {
+      Alert.alert('프로필을 더 채워줘', '만 19세 이상이어야 하고, 닉네임·활동 지역·사진 2장·직업·자기소개를 입력해야 저장할 수 있어.'); return;
     }
-    setMyProfile(next);
     if (supabase) {
       const { data: { user } } = await supabase.auth.getUser();
-      if (user) await supabase.from('profiles').upsert({ id:user.id, display_name:next.name, age:next.age, city:next.city, job:next.job, bio:next.bio, photos:next.photos, interests:next.interests });
+      if (!user) { Alert.alert('로그인해줘', '프로필을 저장하려면 먼저 로그인하거나 가입해줘.'); return; }
     }
+    if (supabase) {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        const photos: string[] = [];
+        for (const [i, uri] of next.photos.entries()) {
+          if (uri.startsWith('http')) { photos.push(uri); continue; }
+          const base64 = pendingPhotoData.current.get(uri);
+          if (!base64) {
+            Alert.alert('사진을 다시 선택해줘', '이전에 선택한 사진을 읽을 수 없어. 사진 목록에서 지운 뒤 다시 추가해줘.');
+            return;
+          }
+          const path = `${user.id}/${Date.now()}-${i}.jpg`;
+          const { error } = await supabase.storage.from('profile-photos').upload(path, decode(base64), { contentType:'image/jpeg', upsert:true });
+          if (error) { Alert.alert('사진 업로드 실패', error.message); return; }
+          const { data } = supabase.storage.from('profile-photos').getPublicUrl(path); photos.push(data.publicUrl);
+        }
+        const { error } = await supabase.from('profiles').upsert({ id:user.id, display_name:next.name, age:next.age, city:next.city, job:next.job, bio:next.bio, photos, interests:next.interests });
+        if (error) { Alert.alert('프로필 저장 실패', error.message); return; }
+        for (const uri of next.photos) pendingPhotoData.current.delete(uri);
+        setMyProfile({ ...next, photos });
+      }
+    } else setMyProfile(next);
     Alert.alert('저장했어', '프로필이 업데이트됐어.');
   }, [myProfile]);
 
-  const resetDiscover = useCallback(() => setProfiles(demoProfiles), []);
-  return { profiles, matches, messages, myProfile, swipe, sendMessage, pickPhoto, saveMyProfile, resetDiscover };
+  const signIn = useCallback(async (email: string, password: string) => {
+    if (!supabase) { Alert.alert('Supabase 설정 필요', '먼저 .env.local에 Supabase 주소와 공개 키를 넣어줘.'); return; }
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) Alert.alert('로그인 실패', error.message); else Alert.alert('로그인했어', '다시 만나서 반가워!');
+  }, []);
+  const signUp = useCallback(async (email: string, password: string) => {
+    if (!supabase) { Alert.alert('Supabase 설정 필요', '먼저 .env.local에 Supabase 주소와 공개 키를 넣어줘.'); return; }
+    const { data, error } = await supabase.auth.signUp({ email, password });
+    if (error) Alert.alert('가입 실패', error.message);
+    else if (data.session) Alert.alert('가입 완료', '바로 로그인됐어. 프로필을 작성해줘!');
+    else Alert.alert('가입 완료', '계정이 만들어졌어. 로그인해서 계속해줘.');
+  }, []);
+  const signOut = useCallback(async () => { await supabase?.auth.signOut(); }, []);
+
+  const submitRating = useCallback(async (profile: Profile, stars: number) => {
+    if (!supabase) { Alert.alert('데모 별점', `${profile.name}님에게 ${stars}점을 남겼어. Supabase를 연결하면 평가가 저장돼.`); return; }
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { Alert.alert('로그인 필요', '별점을 남기려면 먼저 로그인해줘.'); return; }
+    const { data: match, error: matchError } = await supabase.from('matches').select('id').or(`and(user_a.eq.${user.id},user_b.eq.${profile.id}),and(user_a.eq.${profile.id},user_b.eq.${user.id})`).maybeSingle();
+    if (matchError || !match) { Alert.alert('매치를 찾을 수 없어', '서로 매치된 사용자만 평가할 수 있어.'); return; }
+    const { error } = await supabase.from('ratings').insert({ match_id:match.id, reviewer_id:user.id, reviewee_id:profile.id, stars });
+    if (error) Alert.alert('평가 저장 실패', error.message); else Alert.alert('평가를 저장했어', '서로의 평가가 제출되면 별점에 반영돼.');
+  }, []);
+
+  const resetDiscover = useCallback(() => {
+    if (isSupabaseConfigured) {
+      if (authUserId) {
+        setProfilesLoading(true);
+        setProfileRefreshKey((key) => key + 1);
+      }
+      return;
+    }
+    setProfiles(demoProfiles);
+  }, [authUserId]);
+  return { profiles, profilesLoading, isDemoMode:!isSupabaseConfigured, isSignedIn:Boolean(authUserId), matches, messages, myProfile, userEmail, swipe, sendMessage, loadConversation, pickPhoto, removePhoto, saveMyProfile, resetDiscover, signIn, signUp, signOut, submitRating };
 }
